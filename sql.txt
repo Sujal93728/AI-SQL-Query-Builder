@@ -1,0 +1,224 @@
+import { useState } from "react";
+
+const SYSTEM = `You are an expert SQL developer. Generate accurate, optimized SQL queries based on schema and user intent. Always respond in valid JSON only — no markdown, no preamble, no backticks.`;
+
+const DIALECTS = ["PostgreSQL", "MySQL", "SQLite", "SQL Server", "Oracle"];
+
+const SAMPLE_SCHEMA = `users (id, name, email, created_at, role)
+orders (id, user_id, total, status, created_at)
+products (id, name, price, category, stock)
+order_items (id, order_id, product_id, quantity, price)`;
+
+const EXAMPLES = [
+  "Show all users who placed orders in the last 30 days",
+  "Find top 5 products by total revenue",
+  "Get all pending orders with customer names",
+  "Count users grouped by role",
+  "Find products with stock less than 10",
+];
+
+async function callClaude(schema, intent, dialect) {
+  const prompt = `Database Schema:
+${schema}
+
+SQL Dialect: ${dialect}
+
+User Request: "${intent}"
+
+Respond ONLY with this JSON:
+{
+  "query": "<the SQL query, formatted with newlines>",
+  "explanation": "<2-3 sentence plain-English explanation of what the query does>",
+  "breakdown": [
+    {"clause": "<e.g. SELECT>", "description": "<what this part does>"},
+    {"clause": "<e.g. FROM/JOIN>", "description": "<what this part does>"},
+    {"clause": "<e.g. WHERE>", "description": "<what this part does>"}
+  ],
+  "tips": "<1 sentence optimization tip or warning if any, else null>",
+  "tables": ["<table names used>"]
+}`;
+
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 1000,
+      system: SYSTEM,
+      messages: [{ role: "user", content: prompt }]
+    })
+  });
+  const data = await res.json();
+  const raw = data.content?.map(b => b.text || "").join("") || "{}";
+  try { return JSON.parse(raw.replace(/```json|```/g, "").trim()); }
+  catch { return null; }
+}
+
+function CopyBtn({ text }) {
+  const [copied, setCopied] = useState(false);
+  function copy() {
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }
+  return (
+    <button onClick={copy} style={{ fontSize: 12, padding: "4px 12px", cursor: "pointer", borderRadius: "var(--border-radius-sm)", border: "0.5px solid var(--color-border-secondary)", background: "var(--color-background-secondary)", color: "var(--color-text-secondary)", fontFamily: "var(--font-sans)" }}>
+      {copied ? "✓ Copied" : "Copy"}
+    </button>
+  );
+}
+
+function SQLCode({ query }) {
+  const keywords = ["SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "ON", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "AND", "OR", "NOT", "IN", "AS", "COUNT", "SUM", "AVG", "MAX", "MIN", "DISTINCT", "WITH", "UNION", "EXISTS", "BETWEEN", "LIKE", "NULL", "IS", "BY", "INTO", "VALUES", "SET", "ASC", "DESC"];
+  const lines = query.split("\n");
+  return (
+    <pre style={{ margin: 0, fontFamily: "monospace", fontSize: 13, lineHeight: 1.8, overflowX: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+      {lines.map((line, li) => {
+        const parts = line.split(/(\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP BY|ORDER BY|HAVING|LIMIT|OFFSET|INSERT|UPDATE|DELETE|CREATE|DROP|AND|OR|NOT|IN|AS|COUNT|SUM|AVG|MAX|MIN|DISTINCT|WITH|UNION|EXISTS|BETWEEN|LIKE|NULL|IS|BY|INTO|VALUES|SET|ASC|DESC)\b)/g);
+        return (
+          <span key={li}>
+            {parts.map((p, i) => keywords.includes(p.toUpperCase())
+              ? <span key={i} style={{ color: "#60a5fa", fontWeight: 600 }}>{p}</span>
+              : <span key={i} style={{ color: "var(--color-text-primary)" }}>{p}</span>
+            )}
+            {li < lines.length - 1 && "\n"}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+export default function SQLBuilder() {
+  const [schema, setSchema] = useState(SAMPLE_SCHEMA);
+  const [intent, setIntent] = useState("");
+  const [dialect, setDialect] = useState("PostgreSQL");
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [history, setHistory] = useState([]);
+
+  async function generate(customIntent) {
+    const q = customIntent || intent;
+    if (!schema.trim() || !q.trim()) { setError("Please provide both a schema and a request."); return; }
+    setError(""); setLoading(true); setResult(null);
+    const data = await callClaude(schema, q, dialect);
+    if (!data || !data.query) { setError("Something went wrong. Please try again."); }
+    else {
+      setResult(data);
+      setHistory(h => [{ intent: q, query: data.query, dialect }, ...h].slice(0, 5));
+    }
+    setLoading(false);
+  }
+
+  const inp = (extra = {}) => ({ width: "100%", padding: "9px 12px", fontSize: 13, borderRadius: "var(--border-radius-md)", border: "0.5px solid var(--color-border-secondary)", background: "var(--color-background-primary)", color: "var(--color-text-primary)", fontFamily: "var(--font-sans)", boxSizing: "border-box", ...extra });
+
+  return (
+    <div style={{ fontFamily: "var(--font-sans)", maxWidth: 720, margin: "0 auto", padding: "1.5rem 1rem" }}>
+      {/* Header */}
+      <div style={{ textAlign: "center", marginBottom: "1.5rem" }}>
+        <div style={{ fontSize: 28 }}>🗄️</div>
+        <h1 style={{ fontSize: 22, fontWeight: 500, margin: "4px 0 4px", color: "var(--color-text-primary)" }}>AI SQL Query Builder</h1>
+        <p style={{ fontSize: 13, color: "var(--color-text-secondary)", margin: 0 }}>Describe what you want in plain English — get production-ready SQL</p>
+      </div>
+
+      {/* Schema + Dialect */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10, marginBottom: 12, alignItems: "start" }}>
+        <div>
+          <label style={{ fontSize: 12, fontWeight: 500, color: "var(--color-text-secondary)", display: "block", marginBottom: 5 }}>📋 Database Schema</label>
+          <textarea value={schema} onChange={e => setSchema(e.target.value)} style={{ ...inp(), minHeight: 100, resize: "vertical" }} placeholder="e.g. users (id, name, email)&#10;orders (id, user_id, total)" />
+        </div>
+        <div style={{ minWidth: 130 }}>
+          <label style={{ fontSize: 12, fontWeight: 500, color: "var(--color-text-secondary)", display: "block", marginBottom: 5 }}>⚙️ Dialect</label>
+          <select value={dialect} onChange={e => setDialect(e.target.value)} style={{ ...inp(), cursor: "pointer" }}>
+            {DIALECTS.map(d => <option key={d}>{d}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {/* Intent input */}
+      <div style={{ marginBottom: 10 }}>
+        <label style={{ fontSize: 12, fontWeight: 500, color: "var(--color-text-secondary)", display: "block", marginBottom: 5 }}>💬 What do you want to query?</label>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input value={intent} onChange={e => setIntent(e.target.value)} onKeyDown={e => e.key === "Enter" && generate()} style={{ ...inp(), flex: 1 }} placeholder="e.g. Show top 10 customers by total spend this year" />
+          <button onClick={() => generate()} disabled={loading} style={{ padding: "9px 20px", fontSize: 13, fontWeight: 500, cursor: loading ? "not-allowed" : "pointer", borderRadius: "var(--border-radius-md)", border: "0.5px solid var(--color-border-secondary)", background: "var(--color-background-secondary)", color: "var(--color-text-primary)", fontFamily: "var(--font-sans)", whiteSpace: "nowrap", opacity: loading ? 0.6 : 1 }}>
+            {loading ? "⚙️ Building..." : "Generate →"}
+          </button>
+        </div>
+      </div>
+
+      {/* Example chips */}
+      <div style={{ marginBottom: 16 }}>
+        <span style={{ fontSize: 12, color: "var(--color-text-secondary)", marginRight: 8 }}>Try:</span>
+        {EXAMPLES.map((ex, i) => (
+          <button key={i} onClick={() => { setIntent(ex); generate(ex); }} style={{ fontSize: 12, padding: "3px 10px", marginRight: 6, marginBottom: 6, cursor: "pointer", borderRadius: 20, border: "0.5px solid var(--color-border-tertiary)", background: "var(--color-background-primary)", color: "var(--color-text-secondary)", fontFamily: "var(--font-sans)" }}>
+            {ex}
+          </button>
+        ))}
+      </div>
+
+      {error && <p style={{ color: "#ef4444", fontSize: 13, marginBottom: 12 }}>{error}</p>}
+
+      {/* Result */}
+      {result && (
+        <div>
+          {/* SQL Output */}
+          <div style={{ background: "#0f172a", borderRadius: "var(--border-radius-lg)", padding: "1rem 1.25rem", marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontSize: 12, color: "#94a3b8" }}>{dialect}</span>
+                {result.tables?.map(t => <span key={t} style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: "#1e293b", color: "#60a5fa", border: "0.5px solid #334155" }}>{t}</span>)}
+              </div>
+              <CopyBtn text={result.query} />
+            </div>
+            <SQLCode query={result.query} />
+          </div>
+
+          {/* Explanation */}
+          <div style={{ background: "var(--color-background-primary)", border: "0.5px solid var(--color-border-tertiary)", borderRadius: "var(--border-radius-lg)", padding: "1rem 1.25rem", marginBottom: 14 }}>
+            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>📖 Explanation</div>
+            <p style={{ fontSize: 13, color: "var(--color-text-secondary)", lineHeight: 1.7, margin: 0 }}>{result.explanation}</p>
+          </div>
+
+          {/* Breakdown */}
+          {result.breakdown?.length > 0 && (
+            <div style={{ background: "var(--color-background-primary)", border: "0.5px solid var(--color-border-tertiary)", borderRadius: "var(--border-radius-lg)", padding: "1rem 1.25rem", marginBottom: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 10 }}>🔍 Clause Breakdown</div>
+              {result.breakdown.map((b, i) => (
+                <div key={i} style={{ display: "flex", gap: 12, padding: "7px 0", borderBottom: i < result.breakdown.length - 1 ? "0.5px solid var(--color-border-tertiary)" : "none", alignItems: "baseline" }}>
+                  <span style={{ fontFamily: "monospace", fontSize: 12, color: "#60a5fa", fontWeight: 600, minWidth: 90 }}>{b.clause}</span>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)", lineHeight: 1.6 }}>{b.description}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Tip */}
+          {result.tips && (
+            <div style={{ background: "var(--color-background-primary)", border: "0.5px solid #f59e0b55", borderRadius: "var(--border-radius-md)", padding: "10px 14px", marginBottom: 14, display: "flex", gap: 10 }}>
+              <span>💡</span>
+              <span style={{ fontSize: 13, color: "var(--color-text-secondary)", lineHeight: 1.6 }}>{result.tips}</span>
+            </div>
+          )}
+
+          <button onClick={() => { setResult(null); setIntent(""); }} style={{ width: "100%", padding: "10px", fontSize: 13, cursor: "pointer", borderRadius: "var(--border-radius-md)", border: "0.5px solid var(--color-border-secondary)", background: "var(--color-background-secondary)", color: "var(--color-text-secondary)", fontFamily: "var(--font-sans)" }}>
+            ← Build Another Query
+          </button>
+        </div>
+      )}
+
+      {/* History */}
+      {!result && history.length > 0 && (
+        <div style={{ marginTop: 20 }}>
+          <div style={{ fontSize: 12, fontWeight: 500, color: "var(--color-text-secondary)", marginBottom: 8 }}>Recent queries</div>
+          {history.map((h, i) => (
+            <div key={i} onClick={() => { setIntent(h.intent); setResult({ query: h.query, explanation: "", breakdown: [], tips: null, tables: [] }); }} style={{ padding: "9px 12px", marginBottom: 6, borderRadius: "var(--border-radius-md)", border: "0.5px solid var(--color-border-tertiary)", background: "var(--color-background-primary)", cursor: "pointer" }}>
+              <div style={{ fontSize: 13, color: "var(--color-text-primary)", marginBottom: 3 }}>{h.intent}</div>
+              <div style={{ fontSize: 11, color: "var(--color-text-secondary)", fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.query.split("\n")[0]}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
